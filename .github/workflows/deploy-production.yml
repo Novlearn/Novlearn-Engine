@@ -97,15 +97,18 @@ jobs:
           command_timeout: 12m
           script: |
             set +x
-            set -eu
-            sudo -n -l /usr/local/sbin/novlearn-engine-deploy production "$IMAGE_REFERENCE" >/dev/null || {
+            status=0
+            if ! sudo -n -l /usr/local/sbin/novlearn-engine-deploy production "$IMAGE_REFERENCE" >/dev/null; then
               echo 'Production helper is not authorized by sudo for the workflow SSH identity.' >&2
-              exit 1
-            }
-            program="$(printf '%s' "$PRODUCTION_PROGRAM" | base64 -d)"
-            printf '%s\n' "$GHCR_USER" "$GHCR_TOKEN" | sudo -n python3 -c "$program" \
-              "$OPERATION" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" \
-              "$SMOKE_FIXTURE" "$TOKEN_RECIPIENT" "$REVIEWED_HELPER"
+              status=1
+            elif program="$(printf '%s' "$PRODUCTION_PROGRAM" | base64 -d)"; then
+              printf '%s\n' "$GHCR_USER" "$GHCR_TOKEN" | sudo -n python3 -c "$program" \
+                "$OPERATION" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" \
+                "$SMOKE_FIXTURE" "$TOKEN_RECIPIENT" "$REVIEWED_HELPER" || status=$?
+            else
+              status=1
+            fi
+            printf 'PRODUCTION_WORKFLOW_EXIT=%s\n' "$status"
       - name: Save only the encrypted token
         id: encrypted
         shell: bash
@@ -114,6 +117,10 @@ jobs:
           TOKEN_RECIPIENT: ${{ steps.image.outputs.recipient }}
         run: |
           set -euo pipefail
+          if ! grep -Fxq 'PRODUCTION_WORKFLOW_EXIT=0' <<< "$REMOTE_STDOUT"; then
+            echo 'Production did not qualify; see the preflight, deployment and restoration output.' >&2
+            exit 1
+          fi
           if [[ -z "$TOKEN_RECIPIENT" ]]; then exit 0; fi
           ciphertext="$(sed -n 's/^ENGINE_TOKEN_RSA_OAEP=//p' <<< "$REMOTE_STDOUT")"
           [[ "$ciphertext" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]
