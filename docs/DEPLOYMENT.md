@@ -90,26 +90,25 @@ entrées `inactive` du dernier déploiement du tag ; un échec, un déploiement 
 cours ou un désaccord avec l'image en service bloque avant toute mutation.
 Il ne change aucun statut ni service staging.
 
-1. Le responsable Novlearn génère une clé de remise dédiée, hors du dépôt,
-   sous Bash (Git Bash sous Windows convient) :
+1. Comme pour le staging, lancer le [script PowerShell de remise](../deploy/engine-production-token.ps1)
+   depuis un poste Windows avec `gh` authentifié et OpenSSL (fourni notamment
+   avec Git pour Windows) :
 
-   ```bash
-   umask 077
-   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 \
-     -out engine-handoff-private.pem
-   openssl pkey -in engine-handoff-private.pem -pubout -out engine-handoff-public.pem
-   gh variable set ENGINE_TOKEN_RECIPIENT_PUBLIC_KEY \
-     --repo Novlearn/Novlearn-Engine --env production < engine-handoff-public.pem
+   ```powershell
+   .\deploy\engine-production-token.ps1 -Prepare
    ```
 
-   Seule la clé **publique** va dans GitHub. La clé privée reste chez la
-   personne autorisée à écrire les secrets de `Novlearn/Novlearn`.
+   Le script crée ou réutilise la clé privée dans le profil Windows, hors
+   du dépôt, et envoie uniquement la clé **publique** à la variable
+   `ENGINE_TOKEN_RECIPIENT_PUBLIC_KEY` de l'environnement Engine `production`.
+   Si la politique Windows empêche le lancement du script local, ouvrir une
+   session ponctuelle avec `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned`
+   avant de lancer les commandes, sans changer la politique du poste.
 
 2. Une fois le workflow intégré à `main`, demander la promotion :
 
-   ```bash
-   gh workflow run deploy-production.yml --repo Novlearn/Novlearn-Engine --ref main \
-     -f version=v0.2.3 -f operation=promote -f 'confirmation=PROMOTE v0.2.3'
+   ```powershell
+   gh workflow run deploy-production.yml --repo Novlearn/Novlearn-Engine --ref main -f version=v0.2.3 -f operation=promote -f 'confirmation=PROMOTE v0.2.3'
    ```
 
    Les secrets SSH existants du dépôt Engine doivent joindre le VPS avec
@@ -129,26 +128,20 @@ Il ne change aucun statut ni service staging.
    et remet les fichiers dans leur état initial. Si Docker est indisponible
    et que la restauration échoue, le run le signale : l'administrateur du
    VPS devra intervenir sur ce seul projet.
-4. Sur un run réussi, télécharger l'artefact `engine-production-token`
-   (rétention un jour). Il ne contient qu'un chiffré RSA-OAEP/SHA-256.
-   Le responsable le déchiffre en mémoire et alimente `gh` sans afficher
-   le token en clair. Remplacer `RUN_ID` par l'identifiant du run :
+4. Sur le même poste et le même compte Windows, remplacer `RUN_ID` par
+   l'identifiant d'un run réussi :
 
-   ```bash
-   gh run download RUN_ID --repo Novlearn/Novlearn-Engine \
-     --name engine-production-token --dir engine-handoff
-   (
-     set +x
-     set -euo pipefail
-     token="$(openssl pkeyutl -decrypt -inkey engine-handoff-private.pem \
-       -in engine-handoff/engine-token.oaep -pkeyopt rsa_padding_mode:oaep \
-       -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256)"
-     [[ "$token" =~ ^[0-9a-f]{64}$ ]]
-     printf '%s' "$token" | gh secret set ENGINE_TOKEN --repo Novlearn/Novlearn --env production
-   )
-   gh secret set ENGINE_URL --repo Novlearn/Novlearn --env production \
-     --body 'http://127.0.0.1:3152/run'
+   ```powershell
+   .\deploy\engine-production-token.ps1 -RunId RUN_ID
    ```
+
+   Le script télécharge l'artefact chiffré RSA-OAEP/SHA-256 (rétention un jour),
+   déchiffre le token en mémoire et le copie dans le presse-papiers sans
+   l'afficher. Coller directement dans le secret `ENGINE_TOKEN` de
+   `Novlearn/Novlearn` → `production`, puis vider le presse-papiers avec
+   `Set-Clipboard -Value ''`. Éviter l'historique et la synchronisation
+   du presse-papiers pour ce transfert. Dans le même environnement,
+   définir le secret `ENGINE_URL` à `http://127.0.0.1:3152/run`.
 
    L'URL est réservée aux serveurs sur le VPS. Renseigner les secrets ne
    déploie pas l'application et ne change pas `NOVLEARN_ENGINE_ENABLED`.

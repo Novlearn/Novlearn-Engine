@@ -14,8 +14,9 @@ Le workflow de promotion existant vérifie maintenant cette preuve historique
 et exige la preuve en direct sur le VPS avant toute écriture. Il prépare
 uniquement l'environnement production, qualifie son host local et effectue
 le retour arrière si les sondes échouent. Après qualification, le responsable
-Novlearn reçoit uniquement un chiffré, déchiffrable avec sa clé privée
-pour injecter `ENGINE_TOKEN` sans affichage. Voir
+Novlearn reçoit uniquement un chiffré. Comme pour staging, le script
+PowerShell déchiffre avec la clé privée locale et copie `ENGINE_TOKEN`
+dans le presse-papiers sans affichage. Voir
 [la procédure](DEPLOYMENT.md#première-mise-en-service-de-la-production).
 Aucun run production ni transfert de secret n'a été exécuté ; la clé
 publique du destinataire doit être configurée avant le premier run.
@@ -23,6 +24,8 @@ publique du destinataire doit être configurée avant le premier run.
 Contrôles locaux : cinq tests Python ciblés réussis (sondes, restauration,
 identité, loopback et aller-retour RSA avec OpenSSL), syntaxe YAML/Bash,
 Prettier, `git diff --check`, `npm.cmd ci` et `npm.cmd pack --dry-run`.
+Le parcours PowerShell avec GitHub et presse-papiers simulés confirme la
+préparation, la copie sans affichage et le refus d'un run en échec.
 `npm.cmd run check` passe build, types, lint et format ; Vitest a signalé
 des échecs du host natif Windows. Aucun changement de protections ni
 qualification distante n'est déduit de ces contrôles.
