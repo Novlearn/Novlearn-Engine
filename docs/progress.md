@@ -1,5 +1,37 @@
 # État et reprise
 
+## Quota staging rétabli, retour arrière production confirmé — 1er décembre 2026
+
+Le [run de réparation](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46628746338)
+a réappliqué le quota au seul conteneur staging : swap effectif zéro, même
+image, même processus, santé et calcul authentifié HTTP 200.
+La [nouvelle promotion](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46628867723)
+a confirmé un verdict `correct` en staging avant et après la tentative.
+Le helper production a échoué avant qualification ; `PRODUCTION_RESTORED`
+confirme le retrait du projet et le retour à l'état initial. Aucun artefact
+de token n'a été publié et aucun service Novlearn n'a été modifié.
+
+Le correctif local place la copie du helper dans un répertoire privé sous
+production plutôt que sous `/run`, sans présumer la cause du premier échec.
+Il remonte la phase de l'échec, sans sortie brute du helper, et ferme la
+capture SSH avant de propager le statut d'échec au runner.
+
+## Première promotion Engine refusée au contrôle staging — 1er décembre 2026
+
+Le [run production](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46627850625)
+confirme un port 3152 libre et le helper installé et autorisé. Il s'arrête
+sur le calcul staging, avant génération du token ou écriture en production.
+L'erreur de délimiteur `EOF` est secondaire : l'action SSH a échoué avant
+de fermer son bloc de capture de sortie.
+
+L'[audit staging en lecture seule](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46628226586),
+lancé avec `repair_swap=false`, confirme la bonne empreinte et le bon token,
+mais `/healthz` à 200 ne se traduit pas par un host apte au calcul : `POST /run`
+retourne 503 `unavailable`. Le cgroup expose `memory.swap.max=max` et le
+lanceur sort sur la conversion de cette valeur, avant démarrage du worker.
+Aucun conteneur n'a été changé. La réparation du seul quota staging doit
+être autorisée avant toute relance de promotion.
+
 ## Préparation de la promotion production sans SSH local — 1er décembre 2026
 
 L'API GitHub indique que le [déploiement staging du tag](https://github.com/Novlearn/Novlearn-Engine/actions/runs/44165765404)

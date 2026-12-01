@@ -21,9 +21,16 @@ IFS= read -r registry_token || { echo "Missing registry credential." >&2; exit 6
 [[ "$registry_token" =~ ^[^[:space:]]{32,4096}$ ]] || exit 64
 if IFS= read -r _; then echo "Unexpected trailing input." >&2; exit 64; fi
 
+phase() {
+  if [[ "$ENVIRONMENT" == production ]]; then
+    printf 'ENGINE_DEPLOY_PHASE=%s\n' "$1"
+  fi
+}
+
 BASE=/opt/novlearn-engine
 DIR="$BASE/$ENVIRONMENT"
 COMPOSE=(docker compose --project-name "novlearn-engine-$ENVIRONMENT" --env-file "$DIR/.env" -f "$BASE/compose.yml")
+phase lock
 exec 9>"/run/lock/novlearn-engine-$ENVIRONMENT.lock"
 flock -n 9 || { echo "Deployment already in progress." >&2; exit 75; }
 auth_dir="$(mktemp -d /run/novlearn-engine-auth.XXXXXX)"
@@ -34,9 +41,11 @@ cleanup() {
   rm -rf -- "$auth_dir"
 }
 trap cleanup EXIT
+phase registry-login
 printf '%s\n' "$registry_token" | docker login ghcr.io --username "$registry_user" --password-stdin >/dev/null
 unset registry_user registry_token
 
+phase environment
 old_image="$(sed -n 's/^ENGINE_IMAGE=//p' "$DIR/.env")"
 cp -p "$DIR/.env" "$DIR/.env.rollback"
 tmp="$(mktemp "$DIR/.env.XXXXXX")"
@@ -61,7 +70,16 @@ recover() {
   fi
 }
 
-if ! "${COMPOSE[@]}" pull || ! "${COMPOSE[@]}" up -d --no-build || ! healthy; then
+deploy_image() {
+  phase image-pull
+  "${COMPOSE[@]}" pull || return 1
+  phase compose-up
+  "${COMPOSE[@]}" up -d --no-build || return 1
+  phase healthcheck
+  healthy
+}
+
+if ! deploy_image; then
   echo "Deployment health check failed; restoring the previous image." >&2
   recover
   exit 1

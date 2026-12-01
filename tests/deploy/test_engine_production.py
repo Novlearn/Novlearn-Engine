@@ -17,6 +17,17 @@ SPEC.loader.exec_module(production)
 
 
 class ProductionTests(unittest.TestCase):
+    def test_helper_failure_reports_only_allowlisted_phase(self):
+        helper = Path("helper")
+        result = subprocess.CompletedProcess(
+            [], 1, b"ENGINE_DEPLOY_PHASE=registry-login\nENGINE_DEPLOY_PHASE=private-data\n",
+            b"private diagnostic",
+        )
+        with patch.object(production.subprocess, "run", return_value=result):
+            with self.assertRaises(production.DeploymentError) as error:
+                production.deploy_image(helper, "image", b"private credential")
+        self.assertEqual(str(error.exception), "Production helper failed at registry-login (exit 1).")
+
     def test_synthetic_grade_and_negative_probes(self):
         archive, token = "a" * 64, "b" * 64
 

@@ -253,6 +253,25 @@ def encrypt_token(recipient, token):
     return base64.b64encode(result.stdout).decode("ascii")
 
 
+def deploy_image(helper, image, credentials):
+    phases = {"lock", "registry-login", "environment", "image-pull", "compose-up", "healthcheck"}
+    try:
+        result = subprocess.run(
+            [str(helper), "production", image], input=credentials,
+            capture_output=True, timeout=420, check=False,
+        )
+    except PermissionError:
+        raise DeploymentError("Production helper cannot execute from its private directory.") from None
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise DeploymentError(f"Production helper could not complete ({type(error).__name__}).") from None
+    if result.returncode:
+        markers = [line.partition(b"=")[2].decode("ascii", "replace")
+                   for line in result.stdout.splitlines()
+                   if line.startswith(b"ENGINE_DEPLOY_PHASE=")]
+        phase = next((marker for marker in reversed(markers) if marker in phases), "startup")
+        raise DeploymentError(f"Production helper failed at {phase} (exit {result.returncode}).")
+
+
 def restore(compose, env, rollback, original, first, before):
     if first:
         if env.exists():
@@ -346,7 +365,7 @@ def deploy(operation, image, archive, compose_hash, encoded_fixture, recipient, 
         if first:
             placeholder = "ghcr.io/novlearn/novlearn-engine-host@sha256:" + "0" * 64
             replace(env, f"ENGINE_IMAGE={placeholder}\nHOST_PORT=3152\nENGINE_API_TOKEN={token}\n".encode())
-        with tempfile.TemporaryDirectory(dir="/run", prefix="novlearn-engine-production-") as directory:
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".helper-") as directory:
             helper = HELPER
             if installed != reviewed:
                 # The original shared helper may still reject modern GHCR tokens.
@@ -355,11 +374,7 @@ def deploy(operation, image, archive, compose_hash, encoded_fixture, recipient, 
                 helper.write_bytes(reviewed)
                 helper.chmod(0o700)
                 print("Using the reviewed transient production-only helper.", flush=True)
-            run(
-                [str(helper), "production", image],
-                "Production helper failed; verify GHCR access and Docker Compose.",
-                data=registry, timeout=420,
-            )
+            deploy_image(helper, image, registry)
         qualify_production(image, archive, token, fixture)
         require(staging_state(fixture) == baseline, "Staging changed during the production workflow.")
     except Exception:
