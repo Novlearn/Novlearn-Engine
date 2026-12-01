@@ -1,5 +1,20 @@
 # Décisions et ADR
 
+## Première promotion production de v0.2.3 — 1er décembre 2026
+
+Ne pas assimiler un audit staging réussi sur `main` à la preuve liée au
+tag. Pour tenir compte de l'inactivation automatique GitHub, demander le
+succès du dernier déploiement du tag après exclusion des seules entrées
+`inactive`, puis vérifier en lecture seule le digest, l'archive et le calcul
+du staging en direct. Aucun redéploiement ni changement de statut staging.
+
+La première mise en service utilise uniquement le workflow production
+existant. Elle doit pouvoir revenir à l'absence de conteneur production :
+conserver l'état des fichiers initiaux séparément de la sauvegarde du
+helper. Le token est généré sur le VPS et seul son chiffré RSA-OAEP/SHA-256
+est remis au responsable de Novlearn ; aucune écriture transversale
+depuis l'Engine et aucune modification du drapeau d'activation.
+
 ## D73 — Échantillonner les racines cubiques réelles dans les graphes (17 novembre 2026)
 
 La définition active staging de l'exercice 63 utilise une fonction comportant

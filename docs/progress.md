@@ -1,5 +1,62 @@
 # État et reprise
 
+## Préparation de la promotion production sans SSH local — 1er décembre 2026
+
+L'API GitHub indique que le [déploiement staging du tag](https://github.com/Novlearn/Novlearn-Engine/actions/runs/44165765404)
+est passé à `inactive` le 23 novembre à 10:28:52 UTC, quatre secondes après
+le `success` du [run d'audit staging](https://github.com/Novlearn/Novlearn-Engine/actions/runs/45156440918)
+dans le même environnement. C'est cohérent avec
+[l'inactivation automatique documentée par GitHub](https://docs.github.com/en/rest/deployments/statuses#create-a-deployment-status),
+pas avec un arrêt du conteneur : le dernier audit du 29 novembre restait sain.
+Le filtre sur le dernier statut non `inactive` renvoie `success` pour le tag.
+
+Le workflow de promotion existant vérifie maintenant cette preuve historique
+et exige la preuve en direct sur le VPS avant toute écriture. Il prépare
+uniquement l'environnement production, qualifie son host local et effectue
+le retour arrière si les sondes échouent. Après qualification, le responsable
+Novlearn reçoit uniquement un chiffré. Comme pour staging, le script
+PowerShell déchiffre avec la clé privée locale et copie `ENGINE_TOKEN`
+dans le presse-papiers sans affichage. Voir
+[la procédure](DEPLOYMENT.md#première-mise-en-service-de-la-production).
+Aucun run production ni transfert de secret n'a été exécuté ; la clé
+publique du destinataire doit être configurée avant le premier run.
+
+Contrôles locaux : cinq tests Python ciblés réussis (sondes, restauration,
+identité, loopback et aller-retour RSA avec OpenSSL), syntaxe YAML/Bash,
+Prettier, `git diff --check`, `npm.cmd ci` et `npm.cmd pack --dry-run`.
+Le parcours PowerShell avec GitHub et presse-papiers simulés confirme la
+préparation, la copie sans affichage et le refus d'un run en échec.
+`npm.cmd run check` passe build, types, lint et format ; Vitest a signalé
+des échecs du host natif Windows. Aucun changement de protections ni
+qualification distante n'est déduit de ces contrôles.
+
+## Première mise en service Engine production — bloquée — 1er décembre 2026
+
+Le [run de release staging](https://github.com/Novlearn/Novlearn-Engine/actions/runs/44165765404)
+a réussi. Le [dernier audit staging](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46260596616)
+confirme le 29 novembre sur le port 3151 : santé HTTP 200, calcul authentifié
+HTTP 200 et empreinte attendue
+`3068549e521d1f643ced8564e94ad645dbccace22a9ec173c912530af3766028`.
+Le SHA-256 a été recalculé en mémoire sur l'archive npm publiée de v0.2.3
+et correspond à cette empreinte. La référence
+d'image publiée, non déployée en production par cette intervention, est
+`ghcr.io/novlearn/novlearn-engine-host@sha256:52cd0f85fb6cbee0c91f3cc60e793f43af8e75ee5ce95d439115f4adf221596d`.
+
+Les commandes de lecture `gh run view`, `gh run list`, `gh api`,
+`gh release view`, `gh release download` et `gh workflow view` confirment
+que le seul déploiement staging associé au tag (`7865101249`) est désormais
+`inactive`, et que le workflow production sur `main` exige `success` pour
+ce tag. L'audit réussi est associé à `main`, pas au tag. L'inventaire SSH
+local n'a trouvé ni clé ni agent utilisable ; les secrets de déploiement
+GitHub existent, mais le workflow production ne fournit pas d'accès de
+préflight au VPS. Port 3152, helper installé et droits sudo non vérifiés.
+
+Aucun run production lancé, aucun token généré ou transmis, aucune sonde
+production exécutée et aucun service ou secret distant modifié. La
+[procédure de première mise en service et de retour arrière](DEPLOYMENT.md#première-mise-en-service-de-la-production)
+prépare la reprise. Aucun contrôle npm ni navigateur n'a été exécuté pour
+ce constat d'infrastructure.
+
 ## Diagnostic staging et correction locale PB-007 — 17 novembre 2026
 
 La définition active staging de l'exercice 63 a été lue en mode consultation :
