@@ -44,17 +44,17 @@ Les logs JSON sont limités à trois fichiers de 10 MiB par conteneur.
 
 ## Workflows actifs
 
-| Workflow                                 | Déclenchement et effet                                                                                                                                                                             |
-| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CI`                                     | Push et PR vers `main`, ou lancement manuel. Vérifie Windows/Linux, le package et le host conteneurisé.                                                                                            |
-| `Engine release`                         | Push d’un tag `v*`. Vérifie le tag et le package, publie l’archive exacte avec son SHA-256 et l’image GHCR par digest, puis déploie cette release en staging.                                      |
-| `Deploy Engine release to staging`       | Lancement manuel depuis `main` pour redéployer une release publiée en staging, avec confirmation du tag exact.                                                                                     |
-| `Promote or roll back Engine production` | Lancement manuel depuis `main`. Une promotion exige le dernier déploiement staging réussi ; un rollback cible une release publiée. L’environnement production applique son approbation configurée. |
-| `Test staging Apache repair`             | PR/push modifiant les scripts, tests ou workflow Apache. Teste sur un runner jetable ; ne contacte pas le VPS.                                                                                     |
-| `Repair Engine staging Apache route`     | Lancement manuel depuis `main`, environnement staging. Modes inspect/apply/rollback limités au vhost HTTPS staging.                                                                                |
+| Workflow                                 | Déclenchement et effet                                                                                                                                                                                  |
+| ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CI`                                     | Push et PR vers `main`, ou lancement manuel. Vérifie Windows/Linux, le package et le host conteneurisé.                                                                                                 |
+| `Engine release`                         | Push d’un tag `v*`. Vérifie le tag et le package, publie l’archive exacte avec son SHA-256 et l’image GHCR par digest, puis déploie cette release en staging.                                           |
+| `Deploy Engine release to staging`       | Lancement manuel depuis `main` pour redéployer une release publiée en staging, avec confirmation du tag exact.                                                                                          |
+| `Promote or roll back Engine production` | Lancement manuel depuis `main`. Une promotion vérifie le succès du tag et le staging en direct ; un rollback cible une release publiée. L’environnement production applique son approbation configurée. |
+| `Test staging Apache repair`             | PR/push modifiant les scripts, tests ou workflow Apache. Teste sur un runner jetable ; ne contacte pas le VPS.                                                                                          |
+| `Repair Engine staging Apache route`     | Lancement manuel depuis `main`, environnement staging. Modes inspect/apply/rollback limités au vhost HTTPS staging.                                                                                     |
 
 Les anciens workflows d’initialisation du VPS et de récupération du token ont
-été retirés. Le dépôt ne contient plus de procédure automatisée de bootstrap ;
+été retirés. Il ne reste aucun workflow de bootstrap général ;
 la configuration existante du VPS est gérée par l’administrateur. Le workflow
 Apache ne déploie aucune image Engine.
 
@@ -70,7 +70,7 @@ Apache ne déploie aucune image Engine.
    `Deploy Engine release to staging`, depuis `main`, avec le tag publié et
    la confirmation exacte demandée par le formulaire.
 4. Pour la production, lancer `Promote or roll back Engine production`.
-   `promote` exige un déploiement staging réussi pour ce tag ; `rollback`
+   `promote` exige un succès staging pour ce tag et une preuve en direct ; `rollback`
    sélectionne une release publiée. Le workflow utilise le digest de release,
    attend l’approbation de l’environnement production et vérifie la santé.
 5. Mettre à jour chaque consommateur avec le SHA-256 du tarball attaché à la
@@ -79,6 +79,81 @@ Apache ne déploie aucune image Engine.
 
 Ne remplace pas une image par un tag mutable comme `latest`. Garde l’archive et
 l’empreinte exactes nécessaires au rejeu des tentatives historiques.
+
+## Première mise en service de la production
+
+Le workflow exige un succès historique du tag **et** vérifie sur le VPS que
+le staging sert toujours le même digest et la même archive, avec un calcul
+authentifié. GitHub peut marquer un ancien déploiement `inactive` lorsqu'un
+audit du même environnement réussit. Le workflow ignore uniquement les
+entrées `inactive` du dernier déploiement du tag ; un échec, un déploiement en
+cours ou un désaccord avec l'image en service bloque avant toute mutation.
+Il ne change aucun statut ni service staging.
+
+1. Le responsable Novlearn génère une clé de remise dédiée, hors du dépôt,
+   sous Bash (Git Bash sous Windows convient) :
+
+   ```bash
+   umask 077
+   openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 \
+     -out engine-handoff-private.pem
+   openssl pkey -in engine-handoff-private.pem -pubout -out engine-handoff-public.pem
+   gh variable set ENGINE_TOKEN_RECIPIENT_PUBLIC_KEY \
+     --repo Novlearn/Novlearn-Engine --env production < engine-handoff-public.pem
+   ```
+
+   Seule la clé **publique** va dans GitHub. La clé privée reste chez la
+   personne autorisée à écrire les secrets de `Novlearn/Novlearn`.
+
+2. Une fois le workflow intégré à `main`, demander la promotion :
+
+   ```bash
+   gh workflow run deploy-production.yml --repo Novlearn/Novlearn-Engine --ref main \
+     -f version=v0.2.3 -f operation=promote -f 'confirmation=PROMOTE v0.2.3'
+   ```
+
+   Les secrets SSH existants du dépôt Engine doivent joindre le VPS avec
+   droit de préflight root et autorisation d'appeler le helper production.
+   Le préflight vérifie le port 3152, le helper et le Compose installé. Si
+   le helper partagé est ancien, le déploiement exécute une copie temporaire
+   du helper revu, limitée à `production`, sans remplacer le helper installé.
+   Lors du premier démarrage, le VPS génère 32 octets aléatoires, vérifie que
+   le token diffère du staging et écrit les 64 caractères hex dans
+   `/opt/novlearn-engine/production/.env` (root-only).
+
+3. Dans le run, contrôler le digest effectif, la publication
+   `127.0.0.1:3152`, le `GET /healthz` à 200, le verdict `correct` avec
+   l'empreinte attendue, les refus 401/409 et le contrôle staging final.
+   Si une sonde échoue, le workflow restaure la production. Pour la première
+   mise en service, il retire seulement le projet `novlearn-engine-production`
+   et remet les fichiers dans leur état initial. Si Docker est indisponible
+   et que la restauration échoue, le run le signale : l'administrateur du
+   VPS devra intervenir sur ce seul projet.
+4. Sur un run réussi, télécharger l'artefact `engine-production-token`
+   (rétention un jour). Il ne contient qu'un chiffré RSA-OAEP/SHA-256.
+   Le responsable le déchiffre en mémoire et alimente `gh` sans afficher
+   le token en clair. Remplacer `RUN_ID` par l'identifiant du run :
+
+   ```bash
+   gh run download RUN_ID --repo Novlearn/Novlearn-Engine \
+     --name engine-production-token --dir engine-handoff
+   (
+     set +x
+     set -euo pipefail
+     token="$(openssl pkeyutl -decrypt -inkey engine-handoff-private.pem \
+       -in engine-handoff/engine-token.oaep -pkeyopt rsa_padding_mode:oaep \
+       -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256)"
+     [[ "$token" =~ ^[0-9a-f]{64}$ ]]
+     printf '%s' "$token" | gh secret set ENGINE_TOKEN --repo Novlearn/Novlearn --env production
+   )
+   gh secret set ENGINE_URL --repo Novlearn/Novlearn --env production \
+     --body 'http://127.0.0.1:3152/run'
+   ```
+
+   L'URL est réservée aux serveurs sur le VPS. Renseigner les secrets ne
+   déploie pas l'application et ne change pas `NOVLEARN_ENGINE_ENABLED`.
+   Si l'artefact a expiré, relancer la promotion de la même version avec la
+   clé publique du responsable : le workflow réutilise le token existant.
 
 ## Diagnostic
 

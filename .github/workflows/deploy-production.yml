@@ -7,7 +7,7 @@ on:
         required: true
         type: string
       operation:
-        description: Promote requires a successful staging deployment; rollback may target any published valid release
+        description: Promote requires historical and live staging evidence; rollback targets a published release
         required: true
         type: choice
         options: [promote, rollback]
@@ -29,7 +29,7 @@ jobs:
       name: production
     permissions:
       contents: read
-      deployments: write
+      deployments: read
       packages: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -41,6 +41,7 @@ jobs:
           VERSION: ${{ inputs.version }}
           OPERATION: ${{ inputs.operation }}
           CONFIRMATION: ${{ inputs.confirmation }}
+          TOKEN_RECIPIENT_KEY: ${{ vars.ENGINE_TOKEN_RECIPIENT_PUBLIC_KEY }}
         run: |
           set -euo pipefail
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
@@ -54,26 +55,76 @@ jobs:
           if [[ "$OPERATION" == promote ]]; then
             deployment="$(gh api "repos/$GITHUB_REPOSITORY/deployments?environment=staging&ref=$VERSION&per_page=100" --jq '.[0].id // empty')"
             [[ "$deployment" =~ ^[0-9]+$ ]] || { echo "No staging deployment found for $VERSION." >&2; exit 1; }
-            state="$(gh api "repos/$GITHUB_REPOSITORY/deployments/$deployment/statuses" --jq '.[0].state // empty')"
-            [[ "$state" == success ]] || { echo "Latest staging deployment is not successful." >&2; exit 1; }
+            state="$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/deployments/$deployment/statuses?per_page=100" | jq -r 'flatten | map(select(.state != "inactive")) | .[0].state // empty')"
+            [[ "$state" == success ]] || { echo "Latest staging deployment has no current or historical success (ignoring inactive only)." >&2; exit 1; }
           fi
-          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          gh release download "$VERSION" --pattern engine-image.txt --dir "$RUNNER_TEMP"
+          gh release download "$VERSION" --pattern engine-image.txt --pattern engine-artifact-sha256.txt --dir "$RUNNER_TEMP"
           reference="$(cat "$RUNNER_TEMP/engine-image.txt")"
-          [[ "$reference" =~ ^ghcr\\.io/${owner}/novlearn-engine-host@sha256:[a-f0-9]{64}$ ]]
-          docker pull "$reference"
-          echo "reference=$reference" >> "$GITHUB_OUTPUT"
-      - name: Deploy exact published digest
+          archive="$(cat "$RUNNER_TEMP/engine-artifact-sha256.txt")"
+          [[ "$reference" =~ ^ghcr[.]io/${owner}/novlearn-engine-host@sha256:[a-f0-9]{64}$ ]]
+          [[ "$archive" =~ ^[a-f0-9]{64}$ ]]
+          published="$(gh release view "$VERSION" --json assets --jq '.assets[] | select(.name | endswith(".tgz")) | .digest')"
+          [[ "$published" == "sha256:$archive" ]]
+          {
+            echo "reference=$reference"
+            echo "archive=$archive"
+            echo "program=$(base64 -w0 deploy/production-deploy.py)"
+            echo "helper=$(base64 -w0 deploy/engine-deploy-root.sh)"
+            echo "fixture=$(base64 -w0 deploy/smoke-definition.json)"
+            echo "compose_hash=$(sha256sum deploy/compose.yml | cut -d' ' -f1)"
+            echo "recipient=$(printf '%s' "$TOKEN_RECIPIENT_KEY" | base64 -w0)"
+          } >> "$GITHUB_OUTPUT"
+      - name: Preflight, deploy and qualify Engine production
+        id: production
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         env:
-          DEPLOY_ENVIRONMENT: production
+          OPERATION: ${{ inputs.operation }}
           IMAGE_REFERENCE: ${{ steps.image.outputs.reference }}
+          ARCHIVE_SHA256: ${{ steps.image.outputs.archive }}
+          PRODUCTION_PROGRAM: ${{ steps.image.outputs.program }}
+          REVIEWED_HELPER: ${{ steps.image.outputs.helper }}
+          SMOKE_FIXTURE: ${{ steps.image.outputs.fixture }}
+          COMPOSE_HASH: ${{ steps.image.outputs.compose_hash }}
+          TOKEN_RECIPIENT: ${{ steps.image.outputs.recipient }}
           GHCR_USER: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: DEPLOY_ENVIRONMENT,IMAGE_REFERENCE,GHCR_USER,GHCR_TOKEN
-          script_path: deploy/deploy-remote.sh
-          command_timeout: 15m
+          envs: OPERATION,IMAGE_REFERENCE,ARCHIVE_SHA256,PRODUCTION_PROGRAM,REVIEWED_HELPER,SMOKE_FIXTURE,COMPOSE_HASH,TOKEN_RECIPIENT,GHCR_USER,GHCR_TOKEN
+          capture_stdout: true
+          command_timeout: 12m
+          script: |
+            set +x
+            set -eu
+            sudo -n -l /usr/local/sbin/novlearn-engine-deploy production "$IMAGE_REFERENCE" >/dev/null || {
+              echo 'Production helper is not authorized by sudo for the workflow SSH identity.' >&2
+              exit 1
+            }
+            program="$(printf '%s' "$PRODUCTION_PROGRAM" | base64 -d)"
+            printf '%s\n' "$GHCR_USER" "$GHCR_TOKEN" | sudo -n python3 -c "$program" \
+              "$OPERATION" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" \
+              "$SMOKE_FIXTURE" "$TOKEN_RECIPIENT" "$REVIEWED_HELPER"
+      - name: Save only the encrypted token
+        id: encrypted
+        shell: bash
+        env:
+          REMOTE_STDOUT: ${{ steps.production.outputs.stdout }}
+          TOKEN_RECIPIENT: ${{ steps.image.outputs.recipient }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$TOKEN_RECIPIENT" ]]; then exit 0; fi
+          ciphertext="$(sed -n 's/^ENGINE_TOKEN_RSA_OAEP=//p' <<< "$REMOTE_STDOUT")"
+          [[ "$ciphertext" =~ ^[A-Za-z0-9+/]+={0,2}$ ]]
+          printf '%s' "$ciphertext" | base64 -d > "$RUNNER_TEMP/engine-token.oaep"
+          [[ "$(wc -c < "$RUNNER_TEMP/engine-token.oaep")" -ge 384 ]]
+          echo 'ready=true' >> "$GITHUB_OUTPUT"
+      - name: Upload encrypted production token
+        if: steps.encrypted.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-production-token
+          path: ${{ runner.temp }}/engine-token.oaep
+          if-no-files-found: error
+          retention-days: 1
