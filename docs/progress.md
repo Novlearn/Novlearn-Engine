@@ -1,5 +1,13 @@
 # État et reprise
 
+## Limite de swap réinitialisée après rechargement systemd — 2 décembre 2026
+
+Les réparations ciblées ont rétabli les calculs sur les deux hôtes.
+L'écart revient malgré une configuration Docker inchangée : c'est le
+comportement décrit par [opencontainers/cgroups #74](https://github.com/opencontainers/cgroups/issues/74).
+Le workflow porte maintenant le zéro sur le scope systemd du seul conteneur
+Engine sélectionné ; il vérifie aussi le quota noyau et le calcul authentifié.
+
 ## Réparation du swap Engine production — 2 décembre 2026
 
 La promotion échoue avec `Effective production swap limit is not zero` après

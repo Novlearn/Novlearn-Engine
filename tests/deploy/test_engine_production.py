@@ -18,6 +18,27 @@ SPEC.loader.exec_module(production)
 
 
 class ProductionTests(unittest.TestCase):
+    def test_pins_only_the_systemd_scope_of_the_selected_engine_pid(self):
+        cid = "d" * 64
+        unit = f"docker-{cid}.scope"
+        group = f"/system.slice/{unit}".encode()
+        container = {"Id": cid, "State": {"Pid": 123}}
+        for observed in (group, b"/system.slice/unrelated.scope"):
+            with (
+                self.subTest(observed=observed),
+                patch.object(Path, "read_bytes", return_value=b"0::" + observed + b"\n"),
+                patch.object(production, "run", side_effect=[group, b"infinity", b"", b"0"]) as run,
+            ):
+                if observed != group:
+                    with self.assertRaisesRegex(production.DeploymentError, "no limits changed"):
+                        production.pin_swap_scope(container)
+                    self.assertEqual(run.call_count, 1)
+                else:
+                    self.assertTrue(production.pin_swap_scope(container))
+                    self.assertEqual(run.call_args_list[2].args[0], [
+                        "systemctl", "set-property", "--runtime", unit, "MemorySwapMax=0",
+                    ])
+
     def test_swap_repair_is_targeted_and_idempotent(self):
         image = "ghcr.io/novlearn/novlearn-engine-host@sha256:" + "a" * 64
         archive, token = "b" * 64, "c" * 64
@@ -33,20 +54,23 @@ class ProductionTests(unittest.TestCase):
                 self.subTest(before=before),
                 patch.object(production, "trusted_file", return_value=manifest),
                 patch.object(production, "snapshot", return_value=config),
-                patch.object(production, "production_container", return_value=container),
+                patch.object(production, "qualified_container", return_value=container),
+                patch.object(production, "pin_swap_scope", return_value=False) as pin,
                 patch.object(production, "effective_swap", side_effect=[before, before if before == b"not-repaired" else b"0"]),
                 patch.object(production, "run", side_effect=[b"true", b""]),
                 patch.object(production, "probe") as probe,
                 redirect_stdout(io.StringIO()) as output,
             ):
-                args = (image, "d" * 64 if before == b"wrong-archive" else archive, compose_hash, b"e30=")
+                args = ("production", image, "d" * 64 if before == b"wrong-archive" else archive, compose_hash, b"e30=")
                 if before in (b"wrong-archive", b"not-repaired"):
                     with self.assertRaises(production.DeploymentError):
-                        production.repair_production_swap(*args)
+                        production.repair_swap(*args)
                     probe.assert_not_called()
                 else:
-                    production.repair_production_swap(*args)
+                    production.repair_swap(*args)
                     probe.assert_called_once_with(3152, token, archive, {})
+                if before == b"wrong-archive":
+                    pin.assert_not_called()
                 if before in (b"max", b"not-repaired"):
                     self.assertEqual(production.run.call_args.args[0], [
                         "docker", "update", "--memory", "402653184", "--memory-swap", "402653184", "production-id",

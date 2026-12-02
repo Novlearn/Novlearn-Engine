@@ -1,5 +1,14 @@
 # Décisions et ADR
 
+## Conserver le zéro swap lors d'un daemon-reload — 2 décembre 2026
+
+Utiliser une propriété systemd d'exécution sur le scope Docker d'Engine,
+vérifié contre le cgroup du PID. Pas de règle globale ni de redémarrage.
+La propriété survit à un rechargement de systemd sur ce conteneur ;
+elle est réappliquée à la qualification d'une promotion production.
+Après recréation de staging, utiliser le workflow ciblé si le runtime
+Docker/runc du VPS n'intègre pas encore le correctif amont.
+
 ## Réappliquer le quota swap de production sans redéployer — 2 décembre 2026
 
 Corriger le quota effectif du seul conteneur Engine v0.2.3 de production
