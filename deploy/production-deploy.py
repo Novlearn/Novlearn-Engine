@@ -113,14 +113,15 @@ def service(containers_found, port):
     return container
 
 
-def port_state(expect_engine):
-    listeners = run(["ss", "-H", "-ltn", "sport = :3152"], "Cannot inspect port 3152.")
+def port_state(expect_engine, port=3152):
+    endpoint = f"127.0.0.1:{port}".encode()
+    listeners = run(["ss", "-H", "-ltn", f"sport = :{port}"], "Cannot inspect the Engine port.")
     require(
         all(
-            expect_engine and line.split()[3] == b"127.0.0.1:3152"
+            expect_engine and line.split()[3] == endpoint
             for line in listeners.splitlines()
         ),
-        "Port 3152 is already occupied or is not bound exclusively to loopback.",
+        "Engine port is already occupied or is not bound exclusively to loopback.",
     )
     publishers = run(
         ["docker", "ps", "--format", "{{.ID}}|{{.Ports}}"],
@@ -129,7 +130,7 @@ def port_state(expect_engine):
     return {
         line.split(b"|", 1)[0].decode()
         for line in publishers.splitlines()
-        if b":3152->" in line
+        if f":{port}->".encode() in line
     }
 
 
@@ -216,21 +217,20 @@ def staging_state(fixture, expected_image=None, expected_archive=None):
     return stage["Id"], stage["State"]["StartedAt"], config["Image"], archive
 
 
-def production_container(image):
-    production = service(containers(PRODUCTION), 3152)
-    config, host = production["Config"], production["HostConfig"]
-    require(config["Image"] == image, "Unexpected production image digest.")
+def qualified_container(project, port, image):
+    container = service(containers(project), port)
+    config, host = container["Config"], container["HostConfig"]
+    require(config["Image"] == image, "Unexpected Engine image digest.")
     require(
         config["User"] == "1000:1000" and host["ReadonlyRootfs"] and host["Init"]
         and host["Memory"] == 384 * 1024 * 1024 and host["MemorySwap"] == host["Memory"]
         and host["PidsLimit"] == 64 and host["NanoCpus"] == 1_500_000_000
         and "ALL" in (host["CapDrop"] or []) and not host["Privileged"]
         and "no-new-privileges:true" in (host["SecurityOpt"] or []),
-        "Production container isolation limits do not match.",
+        "Engine container isolation limits do not match.",
     )
-    cid = production["Id"]
-    require(port_state(True) == {cid[:12]}, "Unexpected Docker publication of port 3152.")
-    return production
+    require(port_state(True, port) == {container["Id"][:12]}, "Unexpected Engine Docker port publication.")
+    return container
 
 
 def effective_swap(cid):
@@ -241,46 +241,69 @@ def effective_swap(cid):
     return swap.strip()
 
 
+def pin_swap_scope(container):
+    cid, pid = container["Id"], container["State"]["Pid"]
+    require(SHA.fullmatch(cid) and type(pid) is int and pid > 0, "Invalid Engine container identity.")
+    unit = f"docker-{cid}.scope"
+    group = run(["systemctl", "show", "--property=ControlGroup", "--value", unit],
+                "Could not resolve the Engine systemd scope.").strip()
+    require(group.startswith(b"/") and group.rsplit(b"/", 1)[-1] == unit.encode()
+            and b"0::" + group in Path(f"/proc/{pid}/cgroup").read_bytes().splitlines(),
+            "The Engine PID is not in the expected systemd scope; no limits changed.")
+    get_property = ["systemctl", "show", "--property=MemorySwapMax", "--value", unit]
+    changed = run(get_property, "Could not read the scope swap limit.").strip() != b"0"
+    if changed:
+        run(["systemctl", "set-property", "--runtime", unit, "MemorySwapMax=0"],
+            "Could not apply the Engine systemd swap limit.")
+    require(run(get_property, "Could not verify the scope swap limit.").strip() == b"0",
+            "The Engine systemd scope did not retain the zero swap limit.")
+    return changed
+
+
 def qualify_production(image, archive, token, fixture):
-    production = production_container(image)
+    production = qualified_container(PRODUCTION, 3152, image)
+    pin_swap_scope(production)
     require(effective_swap(production["Id"]) == b"0", "Effective production swap limit is not zero.")
     probe(3152, token, archive, fixture)
     print(f"PRODUCTION_IMAGE={image}; bind=127.0.0.1:3152", flush=True)
 
 
-def repair_production_swap(image, archive, compose_hash, encoded_fixture):
+def repair_swap(target, image, archive, compose_hash, encoded_fixture):
+    project, port = {"production": (PRODUCTION, 3152), "staging": (STAGING, 3151)}[target]
     require(IMAGE.fullmatch(image) and SHA.fullmatch(archive), "Invalid release identity.")
     require(
         hashlib.sha256(trusted_file(BASE / "compose.yml")).hexdigest() == compose_hash,
         "Installed Compose differs from the reviewed file; no services changed.",
     )
     fixture = json.loads(base64.b64decode(encoded_fixture, validate=True))
-    config = settings(snapshot(BASE / "production" / ".env"))
+    config = settings(snapshot(BASE / target / ".env"))
     token = config["ENGINE_API_TOKEN"]
-    require(config["ENGINE_IMAGE"] == image and config["HOST_PORT"] == "3152" and SHA.fullmatch(token),
-            "Production configuration does not match the reviewed release.")
+    require(config["ENGINE_IMAGE"] == image and config["HOST_PORT"] == str(port) and SHA.fullmatch(token),
+            "Engine configuration does not match the reviewed release.")
 
-    before = production_container(image)
+    before = qualified_container(project, port, image)
     cid = before["Id"]
     runtime = set(before["Config"]["Env"])
     require(f"ENGINE_ARTIFACT_SHA256={archive}" in runtime and f"ENGINE_API_TOKEN={token}" in runtime,
-            "Running production archive or token does not match; no services changed.")
-    changed = effective_swap(cid) != b"0"
-    if changed:
+            "Running Engine archive or token does not match; no services changed.")
+    scope_changed = pin_swap_scope(before)
+    docker_changed = effective_swap(cid) != b"0"
+    if docker_changed:
         require(run(["docker", "info", "--format", "{{json .SwapLimit}}"],
                     "Could not read Docker swap support.").strip() == b"true",
                 "Docker does not support enforcing swap limits.")
         run(["docker", "update", "--memory", "402653184", "--memory-swap", "402653184", cid],
-            "Could not reapply the production container limits.")
+            "Could not reapply the Engine container limits.")
 
-    after = production_container(image)
+    after = qualified_container(project, port, image)
     require(after["Id"] == cid and after["Image"] == before["Image"]
             and after["State"]["Pid"] == before["State"]["Pid"]
             and after["Config"]["Env"] == before["Config"]["Env"],
-            "Production container identity changed during the operation.")
-    require(effective_swap(cid) == b"0", "Effective production swap limit is not zero after update.")
-    print(f"PRODUCTION_SWAP_REPAIR: applied={str(changed).lower()}; swap=0; same_process=true", flush=True)
-    probe(3152, token, archive, fixture)
+                "Engine container identity changed during the operation.")
+    require(effective_swap(cid) == b"0", "Effective Engine swap limit is not zero after update.")
+    print(f"ENGINE_SWAP_REPAIR: target={target}; systemd_swap=0; swap=0; same_process=true; "
+          f"scope_changed={str(scope_changed).lower()}; docker_changed={str(docker_changed).lower()}", flush=True)
+    probe(port, token, archive, fixture)
 
 
 def encrypt_token(recipient, token):
@@ -439,9 +462,11 @@ if __name__ == "__main__":
         with open("/run/lock/novlearn-engine-production-workflow.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             if sys.argv[1:2] == ["repair-swap"]:
-                with open("/run/lock/novlearn-engine-production.lock", "a") as helper_lock:
+                target = sys.argv[2]
+                require(target in {"production", "staging"}, "Invalid Engine repair target.")
+                with open(f"/run/lock/novlearn-engine-{target}.lock", "a") as helper_lock:
                     fcntl.flock(helper_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                    repair_production_swap(*sys.argv[2:])
+                    repair_swap(*sys.argv[2:])
             else:
                 deploy(*sys.argv[1:])
     except DeploymentError as error:

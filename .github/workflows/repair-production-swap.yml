@@ -1,10 +1,16 @@
-name: Repair Engine production swap
+name: Repair Engine swap
 
 on:
   workflow_dispatch:
     inputs:
+      target:
+        description: Engine environment
+        type: choice
+        options: [production, staging]
+        default: production
+        required: true
       confirmation:
-        description: Type REPAIR SWAP PRODUCTION
+        description: Type REPAIR SWAP PRODUCTION or REPAIR SWAP STAGING
         required: true
         type: string
 
@@ -12,28 +18,29 @@ permissions:
   contents: read
 
 concurrency:
-  group: engine-production
+  group: ${{ inputs.target == 'staging' && 'engine-staging-deploy' || 'engine-production' }}
   cancel-in-progress: false
 
 jobs:
   repair:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    environment: production
+    environment: ${{ inputs.target }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
-      - name: Prepare reviewed production repair
+      - name: Prepare reviewed Engine repair
         id: repair
         shell: bash
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
+          TARGET: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          if [[ "$CONFIRMATION" != 'REPAIR SWAP PRODUCTION' ]]; then
-            echo 'Production swap repair confirmation is required.' >&2
+          if [[ ! "$TARGET" =~ ^(production|staging)$ || "$CONFIRMATION" != "REPAIR SWAP ${TARGET^^}" ]]; then
+            echo 'Confirmation must match the Engine environment.' >&2
             exit 1
           fi
           {
@@ -41,7 +48,7 @@ jobs:
             echo "compose_hash=$(sha256sum deploy/compose.yml | cut -d' ' -f1)"
             echo "fixture=$(base64 -w0 deploy/smoke-definition.json)"
           } >> "$GITHUB_OUTPUT"
-      - name: Reapply production swap limit and qualify Engine
+      - name: Pin zero swap on the Engine systemd scope and qualify
         uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2
         env:
           IMAGE_REFERENCE: ghcr.io/novlearn/novlearn-engine-host@sha256:52cd0f85fb6cbee0c91f3cc60e793f43af8e75ee5ce95d439115f4adf221596d
@@ -49,14 +56,15 @@ jobs:
           PRODUCTION_PROGRAM: ${{ steps.repair.outputs.program }}
           COMPOSE_HASH: ${{ steps.repair.outputs.compose_hash }}
           SMOKE_FIXTURE: ${{ steps.repair.outputs.fixture }}
+          TARGET: ${{ inputs.target }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: IMAGE_REFERENCE,ARCHIVE_SHA256,PRODUCTION_PROGRAM,COMPOSE_HASH,SMOKE_FIXTURE
+          envs: IMAGE_REFERENCE,ARCHIVE_SHA256,PRODUCTION_PROGRAM,COMPOSE_HASH,SMOKE_FIXTURE,TARGET
           command_timeout: 2m
           script: |
             set -eu
             program="$(printf '%s' "$PRODUCTION_PROGRAM" | base64 -d)"
             test -n "$program"
-            sudo -n python3 -c "$program" repair-swap "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" "$SMOKE_FIXTURE"
+            sudo -n python3 -c "$program" repair-swap "$TARGET" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" "$SMOKE_FIXTURE"
