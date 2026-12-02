@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import importlib.util
 import io
 import shutil
@@ -17,6 +18,43 @@ SPEC.loader.exec_module(production)
 
 
 class ProductionTests(unittest.TestCase):
+    def test_swap_repair_is_targeted_and_idempotent(self):
+        image = "ghcr.io/novlearn/novlearn-engine-host@sha256:" + "a" * 64
+        archive, token = "b" * 64, "c" * 64
+        manifest = b"reviewed compose"
+        compose_hash = hashlib.sha256(manifest).hexdigest()
+        container = {
+            "Id": "production-id", "Image": "runtime-id", "State": {"Pid": 123},
+            "Config": {"Env": [f"ENGINE_ARTIFACT_SHA256={archive}", f"ENGINE_API_TOKEN={token}"]},
+        }
+        config = f"ENGINE_IMAGE={image}\nHOST_PORT=3152\nENGINE_API_TOKEN={token}\n".encode()
+        for before in (b"max", b"0", b"wrong-archive", b"not-repaired"):
+            with (
+                self.subTest(before=before),
+                patch.object(production, "trusted_file", return_value=manifest),
+                patch.object(production, "snapshot", return_value=config),
+                patch.object(production, "production_container", return_value=container),
+                patch.object(production, "effective_swap", side_effect=[before, before if before == b"not-repaired" else b"0"]),
+                patch.object(production, "run", side_effect=[b"true", b""]),
+                patch.object(production, "probe") as probe,
+                redirect_stdout(io.StringIO()) as output,
+            ):
+                args = (image, "d" * 64 if before == b"wrong-archive" else archive, compose_hash, b"e30=")
+                if before in (b"wrong-archive", b"not-repaired"):
+                    with self.assertRaises(production.DeploymentError):
+                        production.repair_production_swap(*args)
+                    probe.assert_not_called()
+                else:
+                    production.repair_production_swap(*args)
+                    probe.assert_called_once_with(3152, token, archive, {})
+                if before in (b"max", b"not-repaired"):
+                    self.assertEqual(production.run.call_args.args[0], [
+                        "docker", "update", "--memory", "402653184", "--memory-swap", "402653184", "production-id",
+                    ])
+                else:
+                    production.run.assert_not_called()
+                self.assertNotIn(token, output.getvalue())
+
     def test_helper_failure_reports_only_allowlisted_phase(self):
         helper = Path("helper")
         result = subprocess.CompletedProcess(

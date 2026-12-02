@@ -1,5 +1,14 @@
 # Décisions et ADR
 
+## Réappliquer le quota swap de production sans redéployer — 2 décembre 2026
+
+Corriger le quota effectif du seul conteneur Engine v0.2.3 de production
+via le workflow manuel, au lieu de recréer le conteneur ou d'assouplir les
+contrôles d'isolation. Avant la mise à jour, vérifier le Compose installé
+et l'identité de la release. Après, exiger un swap nul, un processus inchangé
+et un calcul authentifié. Ne pas modifier les fichiers persistants ni le
+conteneur de staging.
+
 ## Première promotion production de v0.2.3 — 1er décembre 2026
 
 Ne pas assimiler un audit staging réussi sur `main` à la preuve liée au
