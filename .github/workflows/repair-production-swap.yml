@@ -36,10 +36,10 @@ jobs:
         shell: bash
         env:
           CONFIRMATION: ${{ inputs.confirmation }}
-          TARGET: ${{ inputs.target }}
+          ENGINE_REPAIR_STAGE: ${{ inputs.target }}
         run: |
           set -euo pipefail
-          if [[ ! "$TARGET" =~ ^(production|staging)$ || "$CONFIRMATION" != "REPAIR SWAP ${TARGET^^}" ]]; then
+          if [[ ! "$ENGINE_REPAIR_STAGE" =~ ^(production|staging)$ || "$CONFIRMATION" != "REPAIR SWAP ${ENGINE_REPAIR_STAGE^^}" ]]; then
             echo 'Confirmation must match the Engine environment.' >&2
             exit 1
           fi
@@ -56,15 +56,15 @@ jobs:
           PRODUCTION_PROGRAM: ${{ steps.repair.outputs.program }}
           COMPOSE_HASH: ${{ steps.repair.outputs.compose_hash }}
           SMOKE_FIXTURE: ${{ steps.repair.outputs.fixture }}
-          TARGET: ${{ inputs.target }}
+          ENGINE_REPAIR_STAGE: ${{ inputs.target }}
         with:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USERNAME }}
           key: ${{ secrets.VPS_SSH_KEY }}
-          envs: IMAGE_REFERENCE,ARCHIVE_SHA256,PRODUCTION_PROGRAM,COMPOSE_HASH,SMOKE_FIXTURE,TARGET
+          envs: IMAGE_REFERENCE,ARCHIVE_SHA256,PRODUCTION_PROGRAM,COMPOSE_HASH,SMOKE_FIXTURE,ENGINE_REPAIR_STAGE
           command_timeout: 2m
           script: |
             set -eu
             program="$(printf '%s' "$PRODUCTION_PROGRAM" | base64 -d)"
             test -n "$program"
-            sudo -n python3 -c "$program" repair-swap "$TARGET" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" "$SMOKE_FIXTURE"
+            sudo -n python3 -c "$program" repair-swap "$ENGINE_REPAIR_STAGE" "$IMAGE_REFERENCE" "$ARCHIVE_SHA256" "$COMPOSE_HASH" "$SMOKE_FIXTURE"
