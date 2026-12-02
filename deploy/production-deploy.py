@@ -216,7 +216,7 @@ def staging_state(fixture, expected_image=None, expected_archive=None):
     return stage["Id"], stage["State"]["StartedAt"], config["Image"], archive
 
 
-def qualify_production(image, archive, token, fixture):
+def production_container(image):
     production = service(containers(PRODUCTION), 3152)
     config, host = production["Config"], production["HostConfig"]
     require(config["Image"] == image, "Unexpected production image digest.")
@@ -229,14 +229,58 @@ def qualify_production(image, archive, token, fixture):
         "Production container isolation limits do not match.",
     )
     cid = production["Id"]
+    require(port_state(True) == {cid[:12]}, "Unexpected Docker publication of port 3152.")
+    return production
+
+
+def effective_swap(cid):
     swap = run(
         ["docker", "exec", cid, "cat", "/sys/fs/cgroup/memory.swap.max"],
         "Not able to verify effective production swap limit.",
     )
-    require(swap.strip() == b"0", "Effective production swap limit is not zero.")
-    require(port_state(True) == {cid[:12]}, "Unexpected Docker publication of port 3152.")
+    return swap.strip()
+
+
+def qualify_production(image, archive, token, fixture):
+    production = production_container(image)
+    require(effective_swap(production["Id"]) == b"0", "Effective production swap limit is not zero.")
     probe(3152, token, archive, fixture)
-    print(f"PRODUCTION_IMAGE={config['Image']}; bind=127.0.0.1:3152", flush=True)
+    print(f"PRODUCTION_IMAGE={image}; bind=127.0.0.1:3152", flush=True)
+
+
+def repair_production_swap(image, archive, compose_hash, encoded_fixture):
+    require(IMAGE.fullmatch(image) and SHA.fullmatch(archive), "Invalid release identity.")
+    require(
+        hashlib.sha256(trusted_file(BASE / "compose.yml")).hexdigest() == compose_hash,
+        "Installed Compose differs from the reviewed file; no services changed.",
+    )
+    fixture = json.loads(base64.b64decode(encoded_fixture, validate=True))
+    config = settings(snapshot(BASE / "production" / ".env"))
+    token = config["ENGINE_API_TOKEN"]
+    require(config["ENGINE_IMAGE"] == image and config["HOST_PORT"] == "3152" and SHA.fullmatch(token),
+            "Production configuration does not match the reviewed release.")
+
+    before = production_container(image)
+    cid = before["Id"]
+    runtime = set(before["Config"]["Env"])
+    require(f"ENGINE_ARTIFACT_SHA256={archive}" in runtime and f"ENGINE_API_TOKEN={token}" in runtime,
+            "Running production archive or token does not match; no services changed.")
+    changed = effective_swap(cid) != b"0"
+    if changed:
+        require(run(["docker", "info", "--format", "{{json .SwapLimit}}"],
+                    "Could not read Docker swap support.").strip() == b"true",
+                "Docker does not support enforcing swap limits.")
+        run(["docker", "update", "--memory", "402653184", "--memory-swap", "402653184", cid],
+            "Could not reapply the production container limits.")
+
+    after = production_container(image)
+    require(after["Id"] == cid and after["Image"] == before["Image"]
+            and after["State"]["Pid"] == before["State"]["Pid"]
+            and after["Config"]["Env"] == before["Config"]["Env"],
+            "Production container identity changed during the operation.")
+    require(effective_swap(cid) == b"0", "Effective production swap limit is not zero after update.")
+    print(f"PRODUCTION_SWAP_REPAIR: applied={str(changed).lower()}; swap=0; same_process=true", flush=True)
+    probe(3152, token, archive, fixture)
 
 
 def encrypt_token(recipient, token):
@@ -394,7 +438,12 @@ if __name__ == "__main__":
     try:
         with open("/run/lock/novlearn-engine-production-workflow.lock", "a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            deploy(*sys.argv[1:])
+            if sys.argv[1:2] == ["repair-swap"]:
+                with open("/run/lock/novlearn-engine-production.lock", "a") as helper_lock:
+                    fcntl.flock(helper_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    repair_production_swap(*sys.argv[2:])
+            else:
+                deploy(*sys.argv[1:])
     except DeploymentError as error:
         sys.exit(str(error))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:

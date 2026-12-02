@@ -1,5 +1,14 @@
 # État et reprise
 
+## Réparation du swap Engine production — 2 décembre 2026
+
+La promotion échoue avec `Effective production swap limit is not zero` après
+validation de staging. Le workflow manuel **Repair Engine production swap**
+cible la release v0.2.3 sur `3152`. Il vérifie l'image, le Compose installé,
+la publication loopback et l'isolation, puis réapplique les limites Docker
+si nécessaire. Il confirme le swap nul, le même processus et un calcul
+authentifié ; il ne redémarre ni ne redéploie.
+
 ## Quota staging rétabli, retour arrière production confirmé — 1er décembre 2026
 
 Le [run de réparation](https://github.com/Novlearn/Novlearn-Engine/actions/runs/46628746338)
