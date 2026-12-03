@@ -109,7 +109,18 @@ export function compareFiniteSets(
     [b, a],
   ] as const) {
     for (const value of from) {
-      const matches = to.map((other) => compareNumeric(value, other).equal);
+      const matches = to.map((other) => {
+        const equal = compareNumeric(value, other).equal;
+        if (equal !== undefined) return equal;
+        // Lindemann: exp of a nonzero algebraic number is transcendental.
+        // It cannot equal a prepared exact rational or quadratic radical.
+        if (
+          (value.algebraicExponent?.sign && other.exact !== undefined) ||
+          (other.algebraicExponent?.sign && value.exact !== undefined)
+        )
+          return false;
+        return undefined;
+      });
       if (matches.includes(true)) continue;
       if (matches.every((match) => match === false)) return false;
       unknown = true;
@@ -209,11 +220,14 @@ export function prepareCollection(
           invisibleMultiply: '\\cdot',
           multiply: '\\cdot',
           digitGroupSeparator: '',
+          rootStyle: 'radical',
         }),
         {},
         {},
         p,
         infinity,
+        undefined,
+        kind === 'set',
       );
       if (!r.ok) throw new MathFailure(r.diagnostics[0]!);
       return r.value;
