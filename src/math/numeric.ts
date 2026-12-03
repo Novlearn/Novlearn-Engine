@@ -28,6 +28,8 @@ export interface PreparedNumeric {
   expression: Expression;
   exact?: Exact;
   bounds?: readonly [Expression, Expression];
+  algebraicExponent?: { exponent: Expression; sign: -1 | 0 | 1 };
+  signedSquareRoot?: { radicand: Expression; sign: -1 | 0 | 1 };
 }
 type NumericResult =
   | { ok: true; value: PreparedNumeric }
@@ -182,6 +184,35 @@ function expressionOrder(a: Expression, b: Expression): -1 | 0 | 1 | undefined {
   ce.recursionLimit = 64;
   return affineRadicalSign(ce.box(['Subtract', a.json, b.json]));
 }
+
+function naturalExponent(ce: ComputeEngine, source: MathSyntax) {
+  const node = unwrapDelimiter(source);
+  if (!Array.isArray(node)) return undefined;
+  if (node[0] === 'Exp' && node.length === 2)
+    return ce.box(node[1]!, { form: 'raw' }).canonical;
+  if (
+    node[0] === 'Power' &&
+    node.length === 3 &&
+    ce.box(node[1]!, { form: 'raw' }).canonical.json === 'ExponentialE'
+  )
+    return ce.box(node[2]!, { form: 'raw' }).canonical;
+  return undefined;
+}
+
+function unwrapDelimiter(node: MathSyntax): MathSyntax {
+  while (Array.isArray(node) && node[0] === 'Delimiter' && node.length === 2)
+    node = node[1]!;
+  return node;
+}
+
+function provedAlgebraicExponent(ce: ComputeEngine, source: MathSyntax) {
+  const exponent = naturalExponent(ce, source);
+  if (!exponent) return undefined;
+  const exact = exactNumber(exponent.evaluate(), true);
+  const sign =
+    exact === undefined ? affineRadicalSign(exponent) : exactSign(exact);
+  return sign === undefined ? undefined : { exponent, sign };
+}
 function exactSign(value: Exact): -1 | 0 | 1 | undefined {
   return typeof value === 'number'
     ? value === 0
@@ -258,6 +289,7 @@ export function prepareNumeric(
   path: string,
   allowInfinity: boolean,
   exponentialExponentBounds?: readonly [number, number],
+  finiteSetMember = false,
 ): NumericResult {
   const parsed = parseNumericInput(source, context);
   if (!parsed.ok)
@@ -498,6 +530,12 @@ export function prepareNumeric(
           (exponentialExponentBounds === undefined ||
             (exactOrder(rationalValue, exponentialExponentBounds[0]) !== -1 &&
               exactOrder(rationalValue, exponentialExponentBounds[1]) !== 1));
+        const algebraicPower =
+          finiteSetMember &&
+          !exponentialPower &&
+          exponentialExponentBounds === undefined &&
+          base.json === 'ExponentialE' &&
+          provedAlgebraicExponent(ce, node) !== undefined;
         const e =
           head === 'Square'
             ? 2
@@ -506,6 +544,7 @@ export function prepareNumeric(
           typeof e === 'number' ? e : e === undefined ? undefined : e.toJSON();
         if (
           !exponentialPower &&
+          !algebraicPower &&
           (typeof exponent !== 'number' ||
             !Number.isInteger(exponent) ||
             Math.abs(exponent) > 16)
@@ -517,6 +556,7 @@ export function prepareNumeric(
           );
         if (
           !exponentialPower &&
+          !algebraicPower &&
           typeof exponent === 'number' &&
           exponent <= 0
         ) {
@@ -564,6 +604,25 @@ export function prepareNumeric(
         'Unable to render the admitted real value.',
       );
     const bounds = constantBounds(expression);
+    const algebraicExponent = finiteSetMember
+      ? provedAlgebraicExponent(ce, raw)
+      : undefined;
+    let signedSquareRoot: PreparedNumeric['signedSquareRoot'];
+    if (finiteSetMember && exact === undefined) {
+      const top = unwrapDelimiter(raw);
+      const negative = Array.isArray(top) && top[0] === 'Negate';
+      const root = negative ? unwrapDelimiter(top[1]!) : top;
+      if (Array.isArray(root) && (root[0] === 'Sqrt' || root[0] === 'Root')) {
+        const radicand = root[1]!;
+        // inspect() already certified a real square root, including the degree.
+        const sign = signOf(radicand);
+        if (sign === 0 || sign === 1)
+          signedSquareRoot = {
+            radicand: ce.box(radicand, { form: 'raw' }).canonical,
+            sign: sign === 0 ? 0 : negative ? -1 : 1,
+          };
+      }
+    }
     return {
       ok: true,
       value: {
@@ -576,6 +635,8 @@ export function prepareNumeric(
         expression,
         ...(exact === undefined ? {} : { exact }),
         ...(bounds === undefined ? {} : { bounds }),
+        ...(algebraicExponent === undefined ? {} : { algebraicExponent }),
+        ...(signedSquareRoot === undefined ? {} : { signedSquareRoot }),
       },
     };
   } catch (error) {
@@ -625,23 +686,12 @@ function rationalExponentialExponent(
   if (isSymbol(expression) && expression.symbol === 'ExponentialE') return 1;
   const numeric = exactNumber(expression);
   if (numeric !== undefined && exactOrder(numeric, 1) === 0) return 0;
-  let raw = prepared.math.substituted;
-  while (Array.isArray(raw) && raw[0] === 'Delimiter' && raw.length === 2)
-    raw = raw[1]!;
-  if (!Array.isArray(raw)) return undefined;
   const ce = new ComputeEngine();
   ce.iterationLimit = 1024;
   ce.recursionLimit = 64;
   // Raw admission has passed. Evaluation can turn e^-1 into 1/e and e^(1/2)
   // into sqrt(e), so retain the admitted original power for this witness.
-  const exponent =
-    raw[0] === 'Exp' && raw.length === 2
-      ? ce.box(raw[1]!, { form: 'raw' })
-      : raw[0] === 'Power' &&
-          raw.length === 3 &&
-          ce.box(raw[1]!, { form: 'raw' }).canonical.json === 'ExponentialE'
-        ? ce.box(raw[2]!, { form: 'raw' })
-        : undefined;
+  const exponent = naturalExponent(ce, prepared.math.substituted);
   if (!exponent) return undefined;
   const value = exponent.evaluate();
   return value.toRational() ? exactNumber(value, true) : undefined;
@@ -664,6 +714,25 @@ export function numericOrder(
     return 0;
   return boundedOrder(a, b);
 }
+function compareSignedSquareRoots(a: PreparedNumeric, b: PreparedNumeric) {
+  if (!a.signedSquareRoot && !b.signedSquareRoot) return undefined;
+  const sign = (p: PreparedNumeric) =>
+    p.signedSquareRoot?.sign ??
+    (p.exact === undefined ? undefined : exactSign(p.exact));
+  const aSign = sign(a),
+    bSign = sign(b);
+  if (aSign === undefined || bSign === undefined) return undefined;
+  if (aSign !== bSign) return false;
+  // Squaring is injective within each fixed sign, including zero.
+  const ce = new ComputeEngine();
+  ce.iterationLimit = 1024;
+  ce.recursionLimit = 64;
+  const square = (p: PreparedNumeric) =>
+    p.signedSquareRoot?.radicand ?? ce.box(['Square', p.expression.json]);
+  const order = expressionOrder(square(a), square(b));
+  return order === undefined ? undefined : order === 0;
+}
+
 export function compareNumeric(
   student: PreparedNumeric,
   expected: PreparedNumeric,
@@ -688,6 +757,21 @@ export function compareNumeric(
       student.expression.isSame(expected.expression)
     )
       return { equal: true, proof: 'closed-identity' };
+    const studentAlgebraic = student.algebraicExponent;
+    const expectedAlgebraic = expected.algebraicExponent;
+    if (studentAlgebraic && expectedAlgebraic) {
+      const order =
+        studentAlgebraic.sign === expectedAlgebraic.sign
+          ? expressionOrder(
+              studentAlgebraic.exponent,
+              expectedAlgebraic.exponent,
+            )
+          : studentAlgebraic.sign < expectedAlgebraic.sign
+            ? -1
+            : 1;
+      if (order !== undefined)
+        return { equal: order === 0, proof: 'exponential-injectivity' };
+    }
     const studentExponent = rationalExponentialExponent(student);
     const expectedExponent = rationalExponentialExponent(expected);
     const nonpositive = (value: Exact | undefined): boolean =>
@@ -710,6 +794,9 @@ export function compareNumeric(
     );
     if (quadraticOrder !== undefined)
       return { equal: quadraticOrder === 0, proof: 'quadratic-number' };
+    const rootEquality = compareSignedSquareRoots(student, expected);
+    if (rootEquality !== undefined)
+      return { equal: rootEquality, proof: 'quadratic-number' };
     const order = boundedOrder(student, expected);
     return {
       equal: order === undefined ? undefined : order === 0,

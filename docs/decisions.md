@@ -574,3 +574,16 @@ Cela bloquait la correction du seul quota swap runtime avant toute mutation. Met
 à jour l'empreinte et le libellé de version avec le digest observé 0.2.3, et couvrir
 ce contrat par un test. Ne pas lancer le workflow de réparation, modifier staging
 ou déployer dans le cadre de cette correction locale.
+
+### Radicaux imbriqués et exponentielles dans les ensembles finis
+
+Conserver les radicaux dans la sérialisation interne CortexJS des éléments
+d'une collection. La notation automatique pouvait créer une puissance
+fractionnaire que le profil numérique rejetait à la relecture.
+
+Pour les ensembles finis, comparer les racines carrées signées par leurs
+signes et radicandes, et les exponentielles d'exposants algébriques admis par
+leurs exposants. Réutiliser les preuves numériques exactes existantes. Une
+exponentielle d'exposant algébrique non nul est transcendante (Lindemann) et
+ne peut donc pas égaler un rationnel ou radical exact. Une différence non
+prouvée reste indéterminée. La source et le contrat de réponse sont inchangés.

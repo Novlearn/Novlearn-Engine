@@ -69,6 +69,43 @@ function grade(
 }
 
 describe('M4 finite sets of known solutions', () => {
+  it('grades nested radicals without rewriting the official source', () => {
+    const root = String.raw`\sqrt{\frac{-20+\sqrt{424}}{4}}`;
+    const alternate = String.raw`\sqrt{\frac{\sqrt{106}-10}{2}}`;
+    const expected = String.raw`\left\{-${root};${root}\right\}`;
+    const instance = official(definition(expected));
+    expect(instance.elements[0]).toMatchObject({
+      expected: { math: { source: expected } },
+    });
+    expect(answer(instance, `${alternate};-${alternate}`).state).toBe(
+      'correct',
+    );
+    expect(answer(instance, String.raw`\{${root};-${root}\}`).state).toBe(
+      'correct',
+    );
+    expect(answer(instance, `-${root}`).state).toBe('incorrect');
+    expect(answer(instance, '12;3').state).toBe('incorrect');
+  });
+
+  it('compares exact exponentials of quadratic roots without rounding', () => {
+    const lower = String.raw`\frac{-20-\sqrt{424}}{4}`;
+    const upper = String.raw`\frac{-20+\sqrt{424}}{4}`;
+    const expected = String.raw`\{e^{${lower}};e^{${upper}}\}`;
+    const instance = official(definition(expected));
+    expect(
+      answer(instance, String.raw`\exp(\frac{\sqrt{106}-10}{2});e^{${lower}}`)
+        .state,
+    ).toBe('correct');
+    expect(
+      answer(instance, String.raw`\{e^{${upper}};e^{${lower}}\}`).state,
+    ).toBe('correct');
+    expect(answer(instance, String.raw`e^{${lower}}`).state).toBe('incorrect');
+    expect(answer(instance, '1;2').state).toBe('incorrect');
+    expect(answer(instance, String.raw`e^{\pi};e^{${upper}}`).state).toBe(
+      'indeterminate',
+    );
+  });
+
   it.each([
     [
       String.raw`\{-4+5\sqrt{2}/2;-4-5\sqrt{2}/2\}`,

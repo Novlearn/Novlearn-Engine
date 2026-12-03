@@ -887,3 +887,11 @@ Le workflow de cette branche compare désormais le digest 0.2.3. Test ciblé
 PASS**. Aucun changement staging, redéploiement ou suite complète n'a été effectué.
 Après fusion, relancer explicitement la réparation staging pour appliquer le quota
 et valider un calcul HTTP 200.
+
+## Exercices 46 et 47 : correction des réponses libres
+
+Les révisions publiées échouaient à la préparation de leur ensemble de
+solutions dans Engine 0.2.3. Les régressions couvrent la racine imbriquée,
+les exponentielles d'exposants algébriques, les formes équivalentes, les
+ensembles faux ou incomplets, et les comparaisons hors profil. Aucun énoncé,
+contenu du catalogue, contrat ou déploiement n'est modifié.
